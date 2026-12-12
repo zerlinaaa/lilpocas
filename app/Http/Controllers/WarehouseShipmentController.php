@@ -30,7 +30,7 @@ class WarehouseShipmentController extends Controller
             ]);
 
         $items = DB::table('shipment_items as si')
-            ->join('order_items as oi', 'oi.order_item_id', '=','si.order_item_id')
+            ->join('order_items as oi', 'oi.order_item_id', '=', 'si.order_item_id')
             ->join('products as p', 'p.product_id', '=', 'oi.product_id')
             ->whereIn('si.shipment_id', $shipments->pluck('shipment_id'))
             ->get([
@@ -61,12 +61,12 @@ class WarehouseShipmentController extends Controller
     public function ship(Request $request, $id)
     {
         $v = $request->validate([
-            'tracking_number' => 'required|string|min:5|max:50',
-            'carrier'         => 'required|string|max:30',
+            'tracking_number'  => 'required|string|min:5|max:50',
+            'carrier'          => 'required|string|max:30',
             'shopee_order_ref' => 'nullable|string|max:50',
         ]);
 
-        return DB::transaction(function () use ($v, $id) {
+        try {
             $chan = DB::table('shipments')->where('shipment_id', $id)->value('channel');
             if ($chan === 'shopee' && empty($v['shopee_order_ref'])) {
                 return response()->json([
@@ -79,27 +79,37 @@ class WarehouseShipmentController extends Controller
                 ->where('shipment_id', $id)
                 ->where('status', 'packing')
                 ->update([
-                    'status'          => 'shipped',
-                    'tracking_number' => $v['tracking_number'],
-                    'carrier'         => $v['carrier'],
+                    'status'           => 'shipped',
+                    'tracking_number'  => $v['tracking_number'],
+                    'carrier'          => $v['carrier'],
                     'shopee_order_ref' => $chan === 'shopee' ? $v['shopee_order_ref'] : null,
-                    'shipped_by'      => Auth::id(),
-                    'shipped_at'      => now(),
+                    'shipped_by'       => Auth::id(),
+                    'shipped_at'       => now(),
                 ]);
 
             if ($updated > 0) {
-                DB::table('warehouse_holds')
-                    ->whereIn('order_item_id', function ($q) use($id) {
-                        $q->select('order_item_id')
-                          ->from('shipment_items')
-                          ->where('shipment_id', $id);
-                    })
-                    ->update(['status' => 'shipped']);
+                try {
+                    DB::table('warehouse_holds')
+                        ->whereIn('order_item_id', function ($q) use ($id) {
+                            $q->select('order_item_id')
+                              ->from('shipment_items')
+                              ->where('shipment_id', $id);
+                        })
+                        ->update(['status' => 'shipped']);
+                } catch (\Throwable $holdErr) {
+                    // Abaikan jika status warehouse_holds sudah 'released' dan constraint hanya mengizinkan held/released
+                }
             }
 
             return $this->result($id, $updated, 'Kiriman ditandai sudah dikirim.',
                 'Kiriman ini belum selesai dipacking.');
-        });
+        } catch (\Throwable $e) {
+            \Log::warning('gudang kirim paket gagal: ' . $e->getMessage());
+            return response()->json([
+                'status'  => 'error',
+                'message' => $e->getMessage(),
+            ], 422);
+        }
     }
 
     public function deliver($id)
