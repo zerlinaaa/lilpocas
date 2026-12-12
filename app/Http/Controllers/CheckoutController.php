@@ -47,7 +47,6 @@ class CheckoutController extends Controller
             ], 422);
         }
 
-        // Validasi item checkout
         $wanted = [];
 
         foreach ($items as $it) {
@@ -66,17 +65,12 @@ class CheckoutController extends Controller
 
         $userId = Auth::id();
         $user   = Auth::user();
-
         $method = $request->input('payment_method', 'qris_mock');
 
-        // Upload bukti pembayaran
         $proofPath = $request->file('proof')
             ->store('uploads/payments', 'public');
 
-        $proofUrl = $proofPath;
-
-        // BEGIN TRANSACTION
-        DB::beginTransaction();
+        $orderId = null;
 
         try {
             $products = DB::table('products')
@@ -93,98 +87,71 @@ class CheckoutController extends Controller
 
             $subtotal = 0;
 
-            // Validasi produk dan stok
             foreach ($wanted as $pid => $qty) {
                 $p = $products->get($pid);
 
                 if (!$p) {
-                    throw new \DomainException(
-                        "Produk #{$pid} tidak tersedia."
-                    );
+                    throw new \DomainException("Produk #{$pid} tidak tersedia.");
                 }
 
                 if ($p->stock < $qty) {
-                    throw new \DomainException(
-                        "Stok \"{$p->product_name}\" tidak cukup (sisa {$p->stock})."
-                    );
+                    throw new \DomainException("Stok \"{$p->product_name}\" tidak cukup (sisa {$p->stock}).");
                 }
 
                 $subtotal += $p->price * $qty;
             }
 
             $shipping = 0;
-            $total = $subtotal + $shipping;
+            $total    = $subtotal + $shipping;
 
-            // SAVEPOINT sebelum membuat order
-            DB::statement('SAVEPOINT sp_checkout');
+            // Insert order
+            $orderId = DB::table('orders')->insertGetId([
+                'user_id'       => $userId,
+                'status'        => 'pending',
+                'subtotal'      => $subtotal,
+                'shipping_cost' => $shipping,
+                'total'         => $total,
+                'ship_city'     => $user->city ?: '-',
+                'ship_country'  => $user->country ?: 'ID',
+                'ship_address'  => $user->address ?: '-',
+                'created_at'    => now()->toDateTimeString(),
+            ], 'order_id');
 
-            try {
-                // Insert order
-                $orderId = DB::table('orders')->insertGetId([
-                    'user_id'       => $userId,
-                    'status'        => 'pending',
-                    'subtotal'      => $subtotal,
-                    'shipping_cost' => $shipping,
-                    'total'         => $total,
-                    'ship_city'     => $user->city ?: '-',
-                    'ship_country'  => $user->country ?: 'ID',
-                    'ship_address'  => $user->address ?: '-',
-                    'created_at'    => now(),
-                ], 'order_id');
+            // Insert order items
+            foreach ($wanted as $pid => $qty) {
+                $consignment = $consignments->get($pid);
 
-                // Insert order items
-                foreach ($wanted as $pid => $qty) {
-                    $consignment = $consignments->get($pid);
-
-                    DB::table('order_items')->insert([
-                        'order_id'          => $orderId,
-                        'product_id'        => $pid,
-                        'qty'               => $qty,
-                        'price_at_purchase' => $products[$pid]->price,
-                        'fee_amount'        => $consignment->fee_amount ?? 0,
-                        'consignment_id'    => $consignment->consignment_id ?? null,
-                    ]);
-                }
-
-                // Insert payment
-                DB::table('payments')->insert([
-                    'order_id'  => $orderId,
-                    'amount'    => $total,
-                    'method'    => $method,
-                    'status'    => 'verifying',
-                    'proof_url' => $proofUrl,
+                DB::table('order_items')->insert([
+                    'order_id'          => $orderId,
+                    'product_id'        => $pid,
+                    'qty'               => $qty,
+                    'price_at_purchase' => $products[$pid]->price,
+                    'fee_amount'        => $consignment->fee_amount ?? 0,
+                    'consignment_id'    => $consignment->consignment_id ?? null,
                 ]);
-
-                // RELEASE SAVEPOINT
-                DB::statement(
-                    'RELEASE SAVEPOINT sp_checkout'
-                );
-
-            } catch (\Throwable $e) {
-                // ROLLBACK TO SAVEPOINT
-                DB::statement(
-                    'ROLLBACK TO SAVEPOINT sp_checkout'
-                );
-
-                throw $e;
             }
 
-            // COMMIT
-            DB::commit();
+            // Insert payment
+            DB::table('payments')->insert([
+                'order_id'  => $orderId,
+                'amount'    => $total,
+                'method'    => $method,
+                'status'    => 'verifying',
+                'proof_url' => $proofPath,
+            ]);
+
             session()->forget('qris_deadline');
 
-            $result = [
-                'order_id' => $orderId,
-                'total'    => $total,
-            ];
+            return response()->json([
+                'status'  => 'success',
+                'message' => 'Pesanan dibuat, menunggu verifikasi admin.',
+                'data'    => [
+                    'order_id' => $orderId,
+                    'total'    => $total,
+                ],
+            ], 201);
 
         } catch (\DomainException $e) {
-            // ROLLBACK seluruh transaksi
-            if (DB::transactionLevel() > 0) {
-                DB::rollBack();
-            }
-
-            // Hapus file bukti jika checkout gagal
             Storage::disk('public')->delete($proofPath);
 
             return response()->json([
@@ -193,29 +160,22 @@ class CheckoutController extends Controller
             ], 422);
 
         } catch (\Throwable $e) {
-            // ROLLBACK seluruh transaksi
-            if (DB::transactionLevel() > 0) {
-                DB::rollBack();
+            // Bersihkan order parsial jika sempat ter-insert
+            if ($orderId) {
+                try {
+                    DB::table('order_items')->where('order_id', $orderId)->delete();
+                    DB::table('orders')->where('order_id', $orderId)->delete();
+                } catch (\Throwable $ignored) {
+                }
             }
 
-            // Hapus file bukti jika checkout gagal
             Storage::disk('public')->delete($proofPath);
-
             report($e);
 
             return response()->json([
                 'status'  => 'error',
-                'message' => 'Checkout gagal diproses.',
-                'detail'  => config('app.debug')
-                    ? $e->getMessage()
-                    : null,
+                'message' => $e->getMessage(),
             ], 500);
         }
-
-        return response()->json([
-            'status'  => 'success',
-            'message' => 'Pesanan dibuat, menunggu verifikasi admin.',
-            'data'    => $result,
-        ], 201);
     }
 }

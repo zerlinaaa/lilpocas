@@ -183,20 +183,21 @@ class SellerConsignmentController extends Controller
                 return response()->json(['status' => 'error', 'message' => 'Titipan tidak ditemukan.'], 404);
             }
 
-            $inOrder = DB::table('order_items as oi')
-                ->join('orders as o', 'o.order_id', '=', 'oi.order_id')
-                ->where('oi.consignment_id', $c->consignment_id)
-                ->whereIn(DB::raw('o.status::text'), ['pending', 'paid', 'shipped'])
-                ->exists();
-
-            if ($inOrder) {
-                if ($newPath) Storage::disk('public')->delete($newPath);
-                return response()->json(['status' => 'error', 'message' => 'Titipan sedang dalam pesanan, belum bisa diedit sampai transaksi selesai.'], 422);
-            }
-
             if (!in_array((string) $c->status, self::EDITABLE, true)) {
                 if ($newPath) Storage::disk('public')->delete($newPath);
                 return response()->json(['status' => 'error', 'message' => 'Titipan dengan status ini tidak bisa diedit.'], 422);
+            }
+
+            // Hanya blokir edit jika pesanan sudah dibayar/dikirim (paid / shipped)
+            $inPaidOrder = DB::table('order_items as oi')
+                ->join('orders as o', 'o.order_id', '=', 'oi.order_id')
+                ->where('oi.consignment_id', $c->consignment_id)
+                ->whereIn(DB::raw('o.status::text'), ['paid', 'shipped'])
+                ->exists();
+
+            if ($inPaidOrder) {
+                if ($newPath) Storage::disk('public')->delete($newPath);
+                return response()->json(['status' => 'error', 'message' => 'Titipan sudah dibayar dalam pesanan, belum bisa diedit sampai transaksi selesai.'], 422);
             }
 
             $p = DB::table('products')->where('product_id', $c->product_id)->first();
@@ -218,14 +219,27 @@ class SellerConsignmentController extends Controller
             if ($newPath)                 { $prod['image_url'] = $newPath; }
 
             DB::table('products')->where('product_id', $c->product_id)->update($prod);
+
+            // Jika status sebelumnya rejected, ajukan ulang ke admin (status -> pending)
+            $isRejected = (string) $c->status === 'rejected';
+            $consignmentUpdate = ['agreed_price' => $agreed];
+            if ($isRejected) {
+                $consignmentUpdate['status'] = 'pending';
+            }
+
             DB::table('consignments')->where('consignment_id', $id)
-                ->update(['agreed_price' => $agreed]);
+                ->update($consignmentUpdate);
 
             if ($newPath && $oldPath) {
                 Storage::disk('public')->delete($oldPath);
             }
 
-            return response()->json(['status' => 'success', 'message' => 'Titipan diperbarui.']);
+            return response()->json([
+                'status'  => 'success',
+                'message' => $isRejected
+                    ? 'Titipan diperbarui dan diajukan ulang ke admin.'
+                    : 'Titipan diperbarui.',
+            ]);
         } catch (\Throwable $e) {
             if ($newPath) {
                 Storage::disk('public')->delete($newPath);
