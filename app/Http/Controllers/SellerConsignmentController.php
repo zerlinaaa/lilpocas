@@ -75,8 +75,9 @@ class SellerConsignmentController extends Controller
             'photo'           => 'nullable|file|mimes:jpg,jpeg,png,webp|max:5120',
         ]);
 
-        $agreed = (int) $v['agreed_price'];
-        $price  = $agreed + self::FEE;
+        $sellerId = Auth::id();
+        $agreed   = (int) $v['agreed_price'];
+        $price    = $agreed + self::FEE;
 
         $imagePath = null;
 
@@ -96,7 +97,6 @@ class SellerConsignmentController extends Controller
                     ->exists()
             );
 
-            // Insert produk
             $productId = DB::table('products')->insertGetId([
                 'product_code'    => $code,
                 'product_name'    => $v['product_name'],
@@ -114,30 +114,15 @@ class SellerConsignmentController extends Controller
                 'is_active'       => false,
             ], 'product_id');
 
-            // SAVEPOINT: titik penyimpanan sementara
-            DB::statement('SAVEPOINT sp_insert_consignment');
+            $consignmentId = DB::table('consignments')
+                ->insertGetId([
+                    'seller_id'    => $sellerId,
+                    'product_id'   => $productId,
+                    'status'       => 'pending',
+                    'fee_amount'   => self::FEE,
+                    'agreed_price' => $agreed,
+                ], 'consignment_id');
 
-            try {
-                // Insert pengajuan titipan
-                $consignmentId = DB::table('consignments')
-                    ->insertGetId([
-                        'seller_id'    => Auth::id(),
-                        'product_id'   => $productId,
-                        'status'       => 'pending',
-                        'fee_amount'   => self::FEE,
-                        'agreed_price' => $agreed,
-                    ], 'consignment_id');
-
-                // Savepoint tidak diperlukan lagi
-                DB::statement('RELEASE SAVEPOINT sp_insert_consignment');
-            } catch (\Throwable $e) {
-                // Kembali ke savepoint
-                DB::statement('ROLLBACK TO SAVEPOINT sp_insert_consignment');
-
-                throw $e;
-            }
-
-            // COMMIT: simpan seluruh perubahan
             DB::commit();
 
             return response()->json([
@@ -155,7 +140,6 @@ class SellerConsignmentController extends Controller
                 ],
             ], 201);
         } catch (\Throwable $e) {
-            // ROLLBACK: batalkan seluruh transaksi
             DB::rollBack();
 
             if ($imagePath) {
@@ -181,27 +165,31 @@ class SellerConsignmentController extends Controller
             'photo'           => 'nullable|file|mimes:jpg,jpeg,png,webp|max:5120',
         ]);
 
-        $newPath = null;
-        $oldPath = null;
+        $sellerId = Auth::id();
+        $newPath  = null;
+        $oldPath  = null;
 
         if ($request->hasFile('photo')) {
             $newPath = $request->file('photo')->store('uploads/consignments', 'public');
         }
 
         try {
-            $err = DB::transaction(function () use ($id, $v, $newPath, &$oldPath) {
+            $err = DB::transaction(function () use ($id, $sellerId, $v, $newPath, &$oldPath) {
                 $c = DB::table('consignments')
                     ->where('consignment_id', $id)
-                    ->where('seller_id', Auth::id())
-                    ->lockForUpdate()->first();
+                    ->where('seller_id', $sellerId)
+                    ->first();
+
                 if (!$c) {
                     return [404, 'Titipan tidak ditemukan.'];
                 }
+
                 $inOrder = DB::table('order_items as oi')
                     ->join('orders as o', 'o.order_id', '=', 'oi.order_id')
                     ->where('oi.consignment_id', $c->consignment_id)
                     ->whereIn(DB::raw('o.status::text'), ['pending', 'paid', 'shipped'])
                     ->exists();
+
                 if ($inOrder) {
                     return [422, 'Titipan sedang dalam pesanan, belum bisa diedit sampai transaksi selesai.'];
                 }
@@ -257,16 +245,20 @@ class SellerConsignmentController extends Controller
 
     public function destroy($id)
     {
-        $oldPath = null;
+        $sellerId = Auth::id();
+        $oldPath  = null;
+
         try {
-            $err = DB::transaction(function () use ($id, &$oldPath) {
+            $err = DB::transaction(function () use ($id, $sellerId, &$oldPath) {
                 $c = DB::table('consignments')
                     ->where('consignment_id', $id)
-                    ->where('seller_id', Auth::id())
-                    ->lockForUpdate()->first();
+                    ->where('seller_id', $sellerId)
+                    ->first();
+
                 if (!$c) {
                     return [404, 'Titipan tidak ditemukan.'];
                 }
+
                 if (!in_array((string) $c->status, self::DELETABLE, true)) {
                     return [422, 'Titipan dengan status ini tidak bisa dihapus.'];
                 }
@@ -276,6 +268,7 @@ class SellerConsignmentController extends Controller
                     ->where('oi.consignment_id', $c->consignment_id)
                     ->whereRaw("o.status::text = 'pending'")
                     ->exists();
+
                 if ($onHold) {
                     return [422, 'Titipan ini sedang ditahan (hold payment) karena ada pembayaran yang belum dikonfirmasi admin, jadi belum bisa dihapus.'];
                 }
@@ -293,9 +286,11 @@ class SellerConsignmentController extends Controller
         if ($err) {
             return response()->json(['status' => 'error', 'message' => $err[1]], $err[0]);
         }
+
         if ($oldPath) {
             Storage::disk('public')->delete($oldPath);
         }
+
         return response()->json(['status' => 'success', 'message' => 'Titipan dihapus.']);
     }
 }

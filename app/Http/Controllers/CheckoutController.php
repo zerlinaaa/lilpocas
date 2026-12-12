@@ -30,7 +30,7 @@ class CheckoutController extends Controller
             'payment_method' => 'nullable|in:mock_transfer,qris_mock,qris',
         ]);
 
-                $qrisDeadline = session('qris_deadline');
+        $qrisDeadline = session('qris_deadline');
         if (!$qrisDeadline || now()->timestamp > $qrisDeadline) {
             return response()->json([
                 'status'  => 'error',
@@ -83,7 +83,6 @@ class CheckoutController extends Controller
                 ->whereIn('product_id', array_keys($wanted))
                 ->where('is_active', true)
                 ->orderBy('product_id')
-                ->lockForUpdate()
                 ->get()
                 ->keyBy('product_id');
 
@@ -146,7 +145,7 @@ class CheckoutController extends Controller
                         'consignment_id'    => $consignment->consignment_id ?? null,
                     ]);
                 }
- 
+
                 // Insert payment
                 DB::table('payments')->insert([
                     'order_id'  => $orderId,
@@ -207,7 +206,7 @@ class CheckoutController extends Controller
             return response()->json([
                 'status'  => 'error',
                 'message' => 'Checkout gagal diproses.',
-                'detail'  => app()->environment('local')
+                'detail'  => config('app.debug')
                     ? $e->getMessage()
                     : null,
             ], 500);
