@@ -23,8 +23,11 @@ class ShipmentController extends Controller
             ->join('products as p', 'p.product_id', '=', 'oi.product_id')
             ->whereIn('si.shipment_id', $shipments->pluck('shipment_id'))
             ->get([
-                'si.shipment_id', 'oi.order_item_id', 'oi.qty',
-                'p.product_code', 'p.product_name',
+                'si.shipment_id',
+                'oi.order_item_id',
+                'oi.qty',
+                'p.product_code',
+                'p.product_name',
             ])
             ->groupBy('shipment_id');
 
@@ -50,7 +53,8 @@ class ShipmentController extends Controller
         $ids = array_values(array_unique(array_map('intval', $v['order_item_ids'])));
         $userId = Auth::id();
 
-        return DB::transaction(function () use ($v, $ids, $userId) {
+        try {
+            // Cek validitas item di luar transaksi agar jika ada permission/query error tidak tertutup 25P02
             $items = DB::table('order_items as oi')
                 ->join('orders as o', 'o.order_id', '=', 'oi.order_id')
                 ->leftJoin('consignments as c', 'c.consignment_id', '=', 'oi.consignment_id')
@@ -58,21 +62,22 @@ class ShipmentController extends Controller
                 ->leftJoin('shipment_items as si', 'si.order_item_id', '=', 'oi.order_item_id')
                 ->whereIn('oi.order_item_id', $ids)
                 ->where('o.user_id', $userId)
-                ->where('o.status', 'paid')
+                ->whereRaw("o.status::text = 'paid'")
                 ->whereNull('si.shipment_item_id')
                 ->where(function ($q) {
-                    
+                    // Barang stok toko (non-konsinyasi): tidak perlu hold atau hold sudah held
                     $q->where(function ($n) {
                         $n->whereNull('oi.consignment_id')
                           ->where(function ($h) {
-                              $h->whereNull('h.hold_id')->orWhere('h.status', 'held');
+                              $h->whereNull('h.hold_id')
+                                ->orWhereRaw("h.status::text = 'held'");
                           });
                     })
                     // Barang titipan: harus sudah sold dan hold gudang held
                     ->orWhere(function ($t) {
                         $t->whereNotNull('oi.consignment_id')
-                          ->where('c.status', 'sold')
-                          ->where('h.status', 'held');
+                          ->whereRaw("c.status::text = 'sold'")
+                          ->whereRaw("h.status::text = 'held'");
                     });
                 })
                 ->get(['oi.order_item_id', 'h.hold_id']);
@@ -91,30 +96,34 @@ class ShipmentController extends Controller
                 $code = 'USN-' . strtoupper(Str::random(5));
             } while (DB::table('shipments')->where('claim_code', $code)->exists());
 
-            $shipmentId = DB::table('shipments')->insertGetId([
-                'user_id'       => $userId,
-                'claim_code'    => $code,
-                'address'       => $v['address'],
-                'city'          => $v['city'],
-                'country'       => $v['country'] ?? 'Indonesia',
-                'shipping_cost' => $shipCost,
-                'channel'       => $channel,
-                'status'        => 'requested',
-            ], 'shipment_id');
+            $shipmentId = DB::transaction(function () use ($v, $userId, $code, $shipCost, $channel, $items) {
+                $id = DB::table('shipments')->insertGetId([
+                    'user_id'       => $userId,
+                    'claim_code'    => $code,
+                    'address'       => $v['address'],
+                    'city'          => $v['city'],
+                    'country'       => $v['country'] ?? 'Indonesia',
+                    'shipping_cost' => $shipCost,
+                    'channel'       => $channel,
+                    'status'        => 'requested',
+                ], 'shipment_id');
 
-            foreach ($items as $it) {
-                DB::table('shipment_items')->insert([
-                    'shipment_id'   => $shipmentId,
-                    'order_item_id' => $it->order_item_id,
-                ]);
-            }
+                foreach ($items as $it) {
+                    DB::table('shipment_items')->insert([
+                        'shipment_id'   => $id,
+                        'order_item_id' => $it->order_item_id,
+                    ]);
+                }
 
-            $holdIds = $items->pluck('hold_id')->filter()->values();
-            if ($holdIds->count() > 0) {
-                DB::table('warehouse_holds')
-                    ->whereIn('hold_id', $holdIds)
-                    ->update(['status' => 'released']);
-            }
+                $holdIds = $items->pluck('hold_id')->filter()->values();
+                if ($holdIds->count() > 0) {
+                    DB::table('warehouse_holds')
+                        ->whereIn('hold_id', $holdIds)
+                        ->update(['status' => 'released']);
+                }
+
+                return $id;
+            });
 
             return response()->json([
                 'status'  => 'success',
@@ -127,6 +136,12 @@ class ShipmentController extends Controller
                     'status'        => 'requested',
                 ],
             ], 201);
-        });
+        } catch (\Throwable $e) {
+            \Log::warning('request pengiriman gagal: ' . $e->getMessage());
+            return response()->json([
+                'status'  => 'error',
+                'message' => $e->getMessage(),
+            ], 422);
+        }
     }
 }
