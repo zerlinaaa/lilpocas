@@ -21,7 +21,7 @@ class AdminSellerApplicationController extends Controller
             ->orderByDesc('a.application_id');
 
         if ($status) {
-            $q->where('a.status', $status);
+            $q->whereRaw('a.status::text = ?', [$status]);
         }
 
         return response()->json([
@@ -35,10 +35,9 @@ class AdminSellerApplicationController extends Controller
     {
         $adminId = $request->user()->user_id;
 
-        return DB::transaction(function () use ($id, $adminId) {
+        try {
             $app = DB::table('seller_applications')
                 ->where('application_id', $id)
-                ->lockForUpdate()
                 ->first();
 
             if (!$app) {
@@ -47,7 +46,7 @@ class AdminSellerApplicationController extends Controller
                 ], 404);
             }
 
-            if ($app->status !== 'pending') {
+            if ((string) $app->status !== 'pending') {
                 return response()->json([
                     'status' => 'error', 'message' => 'Pengajuan ini sudah diputuskan.'
                 ], 422);
@@ -69,7 +68,7 @@ class AdminSellerApplicationController extends Controller
                 ->where('application_id', $id)
                 ->update([
                     'status'     => 'approved',
-                    'decided_at' => now(),
+                    'decided_at' => now()->toDateTimeString(),
                     'decided_by' => $adminId,
                 ]);
 
@@ -77,9 +76,13 @@ class AdminSellerApplicationController extends Controller
                 'status'  => 'success',
                 'message' => 'Pengajuan disetujui. Akun sekarang menjadi seller.',
             ]);
-        });
+        } catch (\Throwable $e) {
+            return response()->json([
+                'status'  => 'error',
+                'message' => $e->getMessage(),
+            ], 500);
+        }
     }
-
 
     public function reject(Request $request, $id)
     {
@@ -97,14 +100,13 @@ class AdminSellerApplicationController extends Controller
             ], 404);
         }
 
-      
         $changed = DB::table('seller_applications')
             ->where('application_id', $id)
-            ->where('status', 'pending')
+            ->whereRaw("status::text = 'pending'")
             ->update([
                 'status'        => 'rejected',
                 'reject_reason' => $data['reason'] ?? null,
-                'decided_at'    => now(),
+                'decided_at'    => now()->toDateTimeString(),
                 'decided_by'    => $adminId,
             ]);
 
