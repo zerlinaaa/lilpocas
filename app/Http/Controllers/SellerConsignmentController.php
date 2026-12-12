@@ -167,83 +167,74 @@ class SellerConsignmentController extends Controller
 
         $sellerId = Auth::id();
         $newPath  = null;
-        $oldPath  = null;
 
         if ($request->hasFile('photo')) {
             $newPath = $request->file('photo')->store('uploads/consignments', 'public');
         }
 
         try {
-            $err = DB::transaction(function () use ($id, $sellerId, $v, $newPath, &$oldPath) {
-                $c = DB::table('consignments')
-                    ->where('consignment_id', $id)
-                    ->where('seller_id', $sellerId)
-                    ->first();
+            $c = DB::table('consignments')
+                ->where('consignment_id', $id)
+                ->where('seller_id', $sellerId)
+                ->first();
 
-                if (!$c) {
-                    return [404, 'Titipan tidak ditemukan.'];
-                }
+            if (!$c) {
+                if ($newPath) Storage::disk('public')->delete($newPath);
+                return response()->json(['status' => 'error', 'message' => 'Titipan tidak ditemukan.'], 404);
+            }
 
-                $inOrder = DB::table('order_items as oi')
-                    ->join('orders as o', 'o.order_id', '=', 'oi.order_id')
-                    ->where('oi.consignment_id', $c->consignment_id)
-                    ->whereIn(DB::raw('o.status::text'), ['pending', 'paid', 'shipped'])
-                    ->exists();
+            $inOrder = DB::table('order_items as oi')
+                ->join('orders as o', 'o.order_id', '=', 'oi.order_id')
+                ->where('oi.consignment_id', $c->consignment_id)
+                ->whereIn(DB::raw('o.status::text'), ['pending', 'paid', 'shipped'])
+                ->exists();
 
-                if ($inOrder) {
-                    return [422, 'Titipan sedang dalam pesanan, belum bisa diedit sampai transaksi selesai.'];
-                }
+            if ($inOrder) {
+                if ($newPath) Storage::disk('public')->delete($newPath);
+                return response()->json(['status' => 'error', 'message' => 'Titipan sedang dalam pesanan, belum bisa diedit sampai transaksi selesai.'], 422);
+            }
 
-                if (!in_array((string) $c->status, self::EDITABLE, true)) {
-                    return [422, 'Titipan dengan status ini tidak bisa diedit.'];
-                }
+            if (!in_array((string) $c->status, self::EDITABLE, true)) {
+                if ($newPath) Storage::disk('public')->delete($newPath);
+                return response()->json(['status' => 'error', 'message' => 'Titipan dengan status ini tidak bisa diedit.'], 422);
+            }
 
-                $p = DB::table('products')->where('product_id', $c->product_id)->first();
-                $oldPath = $p ? $p->image_url : null;
+            $p = DB::table('products')->where('product_id', $c->product_id)->first();
+            $oldPath = $p ? $p->image_url : null;
 
-                $agreed = (int) $v['agreed_price'];
+            $agreed = (int) $v['agreed_price'];
 
-                $prod = [
-                    'product_name'    => $v['product_name'],
-                    'member_id'       => $v['member_id'],
-                    'era_id'          => $v['era_id'],
-                    'origin_country'  => $v['origin_country'],
-                    'condition_grade' => $v['condition_grade'],
-                    'price'           => $agreed + self::FEE,
-                    'description'     => $v['description'] ?? null,
-                ];
-                if (isset($v['category_id'])) { $prod['category_id'] = $v['category_id']; }
-                if (isset($v['type']))        { $prod['type'] = $v['type']; }
-                if ($newPath)                 { $prod['image_url'] = $newPath; }
+            $prod = [
+                'product_name'    => $v['product_name'],
+                'member_id'       => $v['member_id'],
+                'era_id'          => $v['era_id'],
+                'origin_country'  => $v['origin_country'],
+                'condition_grade' => $v['condition_grade'],
+                'price'           => $agreed + self::FEE,
+                'description'     => $v['description'] ?? null,
+            ];
+            if (isset($v['category_id'])) { $prod['category_id'] = $v['category_id']; }
+            if (isset($v['type']))        { $prod['type'] = $v['type']; }
+            if ($newPath)                 { $prod['image_url'] = $newPath; }
 
-                DB::table('products')->where('product_id', $c->product_id)->update($prod);
-                DB::table('consignments')->where('consignment_id', $id)
-                    ->update(['agreed_price' => $agreed]);
+            DB::table('products')->where('product_id', $c->product_id)->update($prod);
+            DB::table('consignments')->where('consignment_id', $id)
+                ->update(['agreed_price' => $agreed]);
 
-                return null;
-            });
+            if ($newPath && $oldPath) {
+                Storage::disk('public')->delete($oldPath);
+            }
+
+            return response()->json(['status' => 'success', 'message' => 'Titipan diperbarui.']);
         } catch (\Throwable $e) {
-    if ($newPath) {
-        Storage::disk('public')->delete($newPath);
-    }
-    return response()->json([
-        'status'  => 'error',
-        'message' => $e->getMessage(),
-    ], 500);
-}
-
-        if ($err) {
             if ($newPath) {
                 Storage::disk('public')->delete($newPath);
             }
-            return response()->json(['status' => 'error', 'message' => $err[1]], $err[0]);
+            return response()->json([
+                'status'  => 'error',
+                'message' => $e->getMessage(),
+            ], 500);
         }
-
-        if ($newPath && $oldPath) {
-            Storage::disk('public')->delete($oldPath);
-        }
-
-        return response()->json(['status' => 'success', 'message' => 'Titipan diperbarui.']);
     }
 
     public function destroy($id)
@@ -252,48 +243,44 @@ class SellerConsignmentController extends Controller
         $oldPath  = null;
 
         try {
-            $err = DB::transaction(function () use ($id, $sellerId, &$oldPath) {
-                $c = DB::table('consignments')
-                    ->where('consignment_id', $id)
-                    ->where('seller_id', $sellerId)
-                    ->first();
+            $c = DB::table('consignments')
+                ->where('consignment_id', $id)
+                ->where('seller_id', $sellerId)
+                ->first();
 
-                if (!$c) {
-                    return [404, 'Titipan tidak ditemukan.'];
-                }
+            if (!$c) {
+                return response()->json(['status' => 'error', 'message' => 'Titipan tidak ditemukan.'], 404);
+            }
 
-                if (!in_array((string) $c->status, self::DELETABLE, true)) {
-                    return [422, 'Titipan dengan status ini tidak bisa dihapus.'];
-                }
+            if (!in_array((string) $c->status, self::DELETABLE, true)) {
+                return response()->json(['status' => 'error', 'message' => 'Titipan dengan status ini tidak bisa dihapus.'], 422);
+            }
 
-                $onHold = DB::table('order_items as oi')
-                    ->join('orders as o', 'o.order_id', '=', 'oi.order_id')
-                    ->where('oi.consignment_id', $c->consignment_id)
-                    ->whereRaw("o.status::text = 'pending'")
-                    ->exists();
+            $onHold = DB::table('order_items as oi')
+                ->join('orders as o', 'o.order_id', '=', 'oi.order_id')
+                ->where('oi.consignment_id', $c->consignment_id)
+                ->whereRaw("o.status::text = 'pending'")
+                ->exists();
 
-                if ($onHold) {
-                    return [422, 'Titipan ini sedang ditahan (hold payment) karena ada pembayaran yang belum dikonfirmasi admin, jadi belum bisa dihapus.'];
-                }
+            if ($onHold) {
+                return response()->json(['status' => 'error', 'message' => 'Titipan ini sedang ditahan (hold payment) karena ada pembayaran yang belum dikonfirmasi admin, jadi belum bisa dihapus.'], 422);
+            }
 
-                $p = DB::table('products')->where('product_id', $c->product_id)->first();
-                $oldPath = $p ? $p->image_url : null;
-                DB::table('consignments')->where('consignment_id', $id)->delete();
-                DB::table('products')->where('product_id', $c->product_id)->delete();
-                return null;
-            });
+            $p = DB::table('products')->where('product_id', $c->product_id)->first();
+            $oldPath = $p ? $p->image_url : null;
+
+            DB::table('consignments')->where('consignment_id', $id)->delete();
+            DB::table('products')->where('product_id', $c->product_id)->delete();
+
+            if ($oldPath) {
+                Storage::disk('public')->delete($oldPath);
+            }
+
+            return response()->json(['status' => 'success', 'message' => 'Titipan dihapus.']);
         } catch (\Illuminate\Database\QueryException $e) {
             return response()->json(['status' => 'error', 'message' => 'Titipan ini sudah terpakai data lain, tidak bisa dihapus.'], 422);
+        } catch (\Throwable $e) {
+            return response()->json(['status' => 'error', 'message' => $e->getMessage()], 500);
         }
-
-        if ($err) {
-            return response()->json(['status' => 'error', 'message' => $err[1]], $err[0]);
-        }
-
-        if ($oldPath) {
-            Storage::disk('public')->delete($oldPath);
-        }
-
-        return response()->json(['status' => 'success', 'message' => 'Titipan dihapus.']);
     }
 }
