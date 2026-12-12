@@ -17,7 +17,7 @@ class AdminConsignmentController extends Controller
             ->join('users as u', 'u.user_id', '=', 'c.seller_id')
             ->leftJoin('seller_profiles as sp', 'sp.user_id', '=', 'c.seller_id')
             ->leftJoin('consignment_inspections as ci', 'ci.consignment_id', '=', 'c.consignment_id')
-            ->where('c.status', $status)
+            ->whereRaw('c.status::text = ?', [$status])
             ->orderBy('c.consignment_id')
             ->select(
                 'c.consignment_id',
@@ -61,20 +61,19 @@ class AdminConsignmentController extends Controller
     public function publish($id)
     {
         try {
-            DB::transaction(function () use ($id) {
-                DB::statement('CALL sp_admin_list_consignment(?, ?)', [(int) $id, (int) Auth::id()]);
+            $adminId = (int) Auth::id();
+            DB::statement('CALL sp_admin_list_consignment(?, ?)', [(int) $id, $adminId]);
 
-                $productId = DB::table('consignments')
-                    ->where('consignment_id', $id)
-                    ->value('product_id');
+            $productId = DB::table('consignments')
+                ->where('consignment_id', $id)
+                ->value('product_id');
 
-                DB::table('products')
-                    ->where('product_id', $productId)
-                    ->update(['is_active' => true]);
-            });
-        } catch (\Illuminate\Database\QueryException $e) {
+            DB::table('products')
+                ->where('product_id', $productId)
+                ->update(['is_active' => true]);
+        } catch (\Throwable $e) {
             \Log::warning('publish consignment gagal: ' . $e->getMessage());
-            return response()->json(['status' => 'error', 'message' => 'Gagal menayangkan titipan.'], 422);
+            return response()->json(['status' => 'error', 'message' => $e->getMessage()], 422);
         }
 
         return response()->json(['status' => 'success', 'message' => 'Titipan ditayangkan di katalog.']);
@@ -85,14 +84,15 @@ class AdminConsignmentController extends Controller
         $note = trim((string) $request->input('note', ''));
 
         try {
+            $adminId = (int) Auth::id();
             DB::statement('CALL sp_admin_confirm_inspection(?, ?, ?::varchar)', [
                 (int) $id,
-                (int) Auth::id(),
+                $adminId,
                 $note === '' ? null : $note,
             ]);
-        } catch (\Illuminate\Database\QueryException $e) {
+        } catch (\Throwable $e) {
             \Log::warning('konfirmasi inspeksi gagal: ' . $e->getMessage());
-            return response()->json(['status' => 'error', 'message' => 'Gagal mengonfirmasi hasil cek.'], 422);
+            return response()->json(['status' => 'error', 'message' => $e->getMessage()], 422);
         }
 
         return response()->json(['status' => 'success', 'message' => 'Hasil cek dikonfirmasi.']);
@@ -101,10 +101,11 @@ class AdminConsignmentController extends Controller
     public function settle($id)
     {
         try {
-            DB::statement('CALL sp_settle_consignment(?, ?)', [(int) $id, (int) Auth::id()]);
-        } catch (\Illuminate\Database\QueryException $e) {
+            $adminId = (int) Auth::id();
+            DB::statement('CALL sp_settle_consignment(?, ?)', [(int) $id, $adminId]);
+        } catch (\Throwable $e) {
             \Log::warning('settle consignment gagal: ' . $e->getMessage());
-            return response()->json(['status' => 'error', 'message' => 'Belum bisa di-settle. Pastikan kiriman ke buyer sudah delivered.'], 422);
+            return response()->json(['status' => 'error', 'message' => $e->getMessage()], 422);
         }
 
         return response()->json(['status' => 'success', 'message' => 'Titipan selesai, dana seller cair.']);
@@ -113,33 +114,34 @@ class AdminConsignmentController extends Controller
     private function decide($id, string $newStatus, string $okMessage)
     {
         try {
-            DB::transaction(function () use ($id, $newStatus) {
-                $row = DB::table('consignments')
-                    ->where('consignment_id', $id)
-                    ->lockForUpdate()
-                    ->first();
+            $adminId = Auth::id();
 
-                if (!$row) {
-                    throw new \DomainException('Pengajuan tidak ditemukan.');
-                }
+            $row = DB::table('consignments')
+                ->where('consignment_id', $id)
+                ->first();
 
-                if ($row->status !== 'pending') {
-                    throw new \UnexpectedValueException('Pengajuan ini tidak sedang menunggu persetujuan.');
-                }
+            if (!$row) {
+                throw new \DomainException('Pengajuan tidak ditemukan.');
+            }
 
-                $update = ['status' => $newStatus];
-                if ($newStatus === 'approved') {
-                    $update['approved_by'] = Auth::id();
-                }
+            if ((string) $row->status !== 'pending') {
+                throw new \UnexpectedValueException('Pengajuan ini tidak sedang menunggu persetujuan.');
+            }
 
-                DB::table('consignments')
-                    ->where('consignment_id', $id)
-                    ->update($update);
-            });
+            $update = ['status' => $newStatus];
+            if ($newStatus === 'approved') {
+                $update['approved_by'] = $adminId;
+            }
+
+            DB::table('consignments')
+                ->where('consignment_id', $id)
+                ->update($update);
         } catch (\DomainException $e) {
             return response()->json(['status' => 'error', 'message' => $e->getMessage()], 404);
         } catch (\UnexpectedValueException $e) {
             return response()->json(['status' => 'error', 'message' => $e->getMessage()], 422);
+        } catch (\Throwable $e) {
+            return response()->json(['status' => 'error', 'message' => $e->getMessage()], 500);
         }
 
         return response()->json(['status' => 'success', 'message' => $okMessage]);

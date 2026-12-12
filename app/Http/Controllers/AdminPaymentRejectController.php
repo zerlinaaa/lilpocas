@@ -9,12 +9,14 @@ class AdminPaymentRejectController extends Controller
 {
     private const REUPLOAD_HOURS = 2;
     private const REUPLOAD_DELAY_MINUTES = 30;
+
     public function reject($id)
     {
-        return DB::transaction(function () use ($id) {
+        $adminId = Auth::id();
+
+        try {
             $payment = DB::table('payments')
                 ->where('payment_id', $id)
-                ->lockForUpdate()
                 ->first();
 
             if (!$payment) {
@@ -24,7 +26,7 @@ class AdminPaymentRejectController extends Controller
                 ], 404);
             }
 
-            if ($payment->status !== 'verifying') {
+            if ((string) $payment->status !== 'verifying') {
                 return response()->json([
                     'status'  => 'error',
                     'message' => 'Pembayaran ini tidak sedang menunggu verifikasi.'
@@ -35,8 +37,8 @@ class AdminPaymentRejectController extends Controller
                 ->where('payment_id', $id)
                 ->update([
                     'status'      => 'failed',
-                    'verified_by' => Auth::id(),
-                    'verified_at' => now(),
+                    'verified_by' => $adminId,
+                    'verified_at' => now()->toDateTimeString(),
                 ]);
 
             $openAt = now()->addMinutes(self::REUPLOAD_DELAY_MINUTES)->format('H:i');
@@ -47,6 +49,12 @@ class AdminPaymentRejectController extends Controller
                              . ' (jeda ' . self::REUPLOAD_DELAY_MINUTES . ' menit) sampai '
                              . self::REUPLOAD_HOURS . ' jam sejak ditolak.'
             ]);
-        });
+        } catch (\Throwable $e) {
+            report($e);
+            return response()->json([
+                'status'  => 'error',
+                'message' => $e->getMessage(),
+            ], 500);
+        }
     }
 }

@@ -15,7 +15,7 @@ class AdminPaymentController extends Controller
         $payments = DB::table('payments as p')
             ->join('orders as o', 'o.order_id', '=', 'p.order_id')
             ->join('users as u', 'u.user_id', '=', 'o.user_id')
-            ->where('p.status', 'verifying')
+            ->whereRaw("p.status::text = 'verifying'")
             ->orderBy('p.payment_id')
             ->get([
                 'p.payment_id', 'p.order_id', 'p.amount', 'p.method',
@@ -37,14 +37,13 @@ class AdminPaymentController extends Controller
             $p->proof_url = $p->proof_url ? '/storage/' . $p->proof_url : null;
             $p->items = $items->get($p->order_id, collect())->values();
 
-            // Hitung batas 1x24 jam sejak bukti terakhir dikirim
             $tz        = config('app.timezone');
             $submitted = Carbon::parse($p->updated_at ?: $p->order_created_at)->setTimezone($tz);
             $deadline  = $submitted->copy()->addHours(self::VERIFY_HOURS);
 
             $p->submitted_at = $submitted->format('Y-m-d H:i:s');
             $p->deadline_at  = $deadline->format('Y-m-d H:i:s');
-            $p->minutes_left = (int) now()->diffInMinutes($deadline, false); // negatif = lewat batas
+            $p->minutes_left = (int) now()->diffInMinutes($deadline, false);
             $p->is_overdue   = $p->minutes_left < 0;
 
             return $p;
@@ -61,51 +60,49 @@ class AdminPaymentController extends Controller
         $adminId = Auth::id();
 
         try {
-            DB::transaction(function () use ($id, $adminId) {
-                $payment = DB::table('payments')
-                    ->where('payment_id', $id)
-                    ->lockForUpdate()
-                    ->first();
+            $payment = DB::table('payments')
+                ->where('payment_id', $id)
+                ->first();
 
-                if (!$payment) {
-                    throw new \DomainException('Pembayaran tidak ditemukan.');
-                }
+            if (!$payment) {
+                throw new \DomainException('Pembayaran tidak ditemukan.');
+            }
 
-                if ($payment->status !== 'verifying') {
-                    throw new \DomainException('Pembayaran ini tidak sedang menunggu verifikasi.');
-                }
+            if ((string) $payment->status !== 'verifying') {
+                throw new \DomainException('Pembayaran ini tidak sedang menunggu verifikasi.');
+            }
 
-                DB::table('payments')
-                    ->where('payment_id', $id)
-                    ->update([
-                        'status'      => 'paid',
-                        'paid_at'     => now(),
-                        'verified_by' => $adminId,
-                        'verified_at' => now(),
-                    ]);
+            $now = now()->toDateTimeString();
 
-                DB::table('orders')
-                    ->where('order_id', $payment->order_id)
-                    ->update(['status' => 'paid']);
+            DB::table('payments')
+                ->where('payment_id', $id)
+                ->update([
+                    'status'      => 'paid',
+                    'paid_at'     => $now,
+                    'verified_by' => $adminId,
+                    'verified_at' => $now,
+                ]);
 
-                $consignItems = DB::table('order_items')
-                    ->where('order_id', $payment->order_id)
-                    ->whereNotNull('consignment_id')
-                    ->get(['consignment_id', 'product_id']);
+            DB::table('orders')
+                ->where('order_id', $payment->order_id)
+                ->update(['status' => 'paid']);
 
-                foreach ($consignItems as $ci) {
-                    $stock = (int) DB::table('products')
+            $consignItems = DB::table('order_items')
+                ->where('order_id', $payment->order_id)
+                ->whereNotNull('consignment_id')
+                ->get(['consignment_id', 'product_id']);
+
+            foreach ($consignItems as $ci) {
+                $stock = (int) DB::table('products')
+                    ->where('product_id', $ci->product_id)
+                    ->value('stock');
+
+                if ($stock === 0) {
+                    DB::table('products')
                         ->where('product_id', $ci->product_id)
-                        ->value('stock');
-
-                    
-                    if ($stock === 0) {
-                        DB::table('products')
-                            ->where('product_id', $ci->product_id)
-                            ->update(['is_active' => false]);
-                    }
+                        ->update(['is_active' => false]);
                 }
-            });
+            }
         } catch (\DomainException $e) {
             return response()->json([
                 'status'  => 'error',
@@ -115,7 +112,7 @@ class AdminPaymentController extends Controller
             report($e);
             return response()->json([
                 'status'  => 'error',
-                'message' => 'Verifikasi gagal diproses.',
+                'message' => $e->getMessage(),
             ], 500);
         }
 
