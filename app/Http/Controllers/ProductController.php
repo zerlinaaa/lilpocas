@@ -66,31 +66,19 @@ class ProductController extends Controller
         }
 
         if ($request->filled('type')) {
-            $query->where(
-                'type',
-                $request->query('type')
-            );
+            $query->where('type', $request->query('type'));
         }
 
         if ($request->filled('origin_country')) {
-            $query->where(
-                'origin_country',
-                $request->query('origin_country')
-            );
+            $query->where('origin_country', $request->query('origin_country'));
         }
 
         if ($request->filled('category_id')) {
-            $query->where(
-                'category_id',
-                $request->query('category_id')
-            );
+            $query->where('category_id', $request->query('category_id'));
         }
 
         if ($request->filled('member_id')) {
-            $query->where(
-                'member_id',
-                $request->query('member_id')
-            );
+            $query->where('member_id', $request->query('member_id'));
         }
 
         $products = $query->get();
@@ -129,6 +117,12 @@ class ProductController extends Controller
 
     public function store(Request $request)
     {
+        if ($request->has('is_active')) {
+            $request->merge([
+                'is_active' => filter_var($request->input('is_active'), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? $request->input('is_active'),
+            ]);
+        }
+
         $validated = $request->validate([
             'product_code' => 'required|string|max:50|unique:products,product_code',
             'product_name' => 'required|string|max:150',
@@ -143,7 +137,7 @@ class ProductController extends Controller
             'stock' => 'required|integer|min:0',
             'description' => 'nullable|string',
             'photo' => 'nullable|file|mimes:jpg,jpeg,png,webp|max:5120',
-            'is_active' => 'boolean',
+            'is_active' => 'sometimes|boolean',
         ]);
 
         unset($validated['photo']);
@@ -157,67 +151,32 @@ class ProductController extends Controller
             $validated['image_url'] = $imagePath;
         }
 
-        // BEGIN TRANSACTION
-        DB::beginTransaction();
-
         try {
-            // SAVEPOINT
-            DB::statement('SAVEPOINT sp_insert_product');
-
-            try {
-                $product = Product::create($validated);
-
-                // RELEASE SAVEPOINT
-                DB::statement(
-                    'RELEASE SAVEPOINT sp_insert_product'
-                );
-
-            } catch (\Throwable $e) {
-                // ROLLBACK TO SAVEPOINT
-                DB::statement(
-                    'ROLLBACK TO SAVEPOINT sp_insert_product'
-                );
-
-                throw $e;
-            }
-
-            // COMMIT
-            DB::commit();
+            $product = Product::create($validated);
 
             return response()->json([
                 'status' => 'success',
                 'message' => 'Produk berhasil ditambahkan.',
                 'data' => $product,
             ], 201);
-
         } catch (\Throwable $e) {
-            // ROLLBACK TRANSACTION
-            if (DB::transactionLevel() > 0) {
-                DB::rollBack();
-            }
-
-            // Hapus foto jika transaksi gagal
             if ($imagePath) {
                 Storage::disk('public')->delete($imagePath);
             }
 
-            throw $e;
+            return response()->json([
+                'status' => 'error',
+                'message' => $e->getMessage(),
+            ], 500);
         }
     }
 
     public function destroy($id)
     {
-        // BEGIN TRANSACTION
-        DB::beginTransaction();
-
         try {
-            $product = Product::where('product_id', $id)
-                ->lockForUpdate()
-                ->first();
+            $product = Product::find($id);
 
             if (!$product) {
-                DB::rollBack();
-
                 return response()->json([
                     'status' => 'error',
                     'message' => 'Produk tidak ditemukan.',
@@ -226,30 +185,8 @@ class ProductController extends Controller
 
             $imagePath = $product->image_url;
 
-            // SAVEPOINT
-            DB::statement('SAVEPOINT sp_delete_product');
+            $product->delete();
 
-            try {
-                $product->delete();
-
-                // RELEASE SAVEPOINT
-                DB::statement(
-                    'RELEASE SAVEPOINT sp_delete_product'
-                );
-
-            } catch (\Throwable $e) {
-                // ROLLBACK TO SAVEPOINT
-                DB::statement(
-                    'ROLLBACK TO SAVEPOINT sp_delete_product'
-                );
-
-                throw $e;
-            }
-
-            // COMMIT
-            DB::commit();
-
-            // Hapus foto setelah transaksi berhasil
             if ($imagePath) {
                 Storage::disk('public')->delete($imagePath);
             }
@@ -258,14 +195,16 @@ class ProductController extends Controller
                 'status' => 'success',
                 'message' => 'Produk berhasil dihapus.',
             ]);
-
+        } catch (\Illuminate\Database\QueryException $e) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Produk ini sudah terpakai pada transaksi/titipan, tidak bisa dihapus.',
+            ], 422);
         } catch (\Throwable $e) {
-            // ROLLBACK TRANSACTION
-            if (DB::transactionLevel() > 0) {
-                DB::rollBack();
-            }
-
-            throw $e;
+            return response()->json([
+                'status' => 'error',
+                'message' => $e->getMessage(),
+            ], 500);
         }
     }
 
@@ -278,6 +217,12 @@ class ProductController extends Controller
                 'status' => 'error',
                 'message' => 'Produk tidak ditemukan.',
             ], 404);
+        }
+
+        if ($request->has('is_active')) {
+            $request->merge([
+                'is_active' => filter_var($request->input('is_active'), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? $request->input('is_active'),
+            ]);
         }
 
         $validated = $request->validate([
@@ -294,13 +239,13 @@ class ProductController extends Controller
             'stock' => 'sometimes|integer|min:0',
             'description' => 'nullable|string',
             'photo' => 'nullable|file|mimes:jpg,jpeg,png,webp|max:5120',
-            'is_active' => 'boolean',
+            'is_active' => 'sometimes|boolean',
         ]);
 
         unset($validated['photo']);
 
         $newPath = null;
-        $oldPath = null;
+        $oldPath = $product->image_url;
 
         if ($request->hasFile('photo')) {
             $newPath = $request->file('photo')
@@ -309,54 +254,9 @@ class ProductController extends Controller
             $validated['image_url'] = $newPath;
         }
 
-        // BEGIN TRANSACTION
-        DB::beginTransaction();
-
         try {
-            // Ambil ulang produk dengan lock
-            $product = Product::where('product_id', $id)
-                ->lockForUpdate()
-                ->first();
+            $product->update($validated);
 
-            if (!$product) {
-                DB::rollBack();
-
-                if ($newPath) {
-                    Storage::disk('public')->delete($newPath);
-                }
-
-                return response()->json([
-                    'status' => 'error',
-                    'message' => 'Produk tidak ditemukan.',
-                ], 404);
-            }
-
-            $oldPath = $product->image_url;
-
-            // SAVEPOINT
-            DB::statement('SAVEPOINT sp_update_product');
-
-            try {
-                $product->update($validated);
-
-                // RELEASE SAVEPOINT
-                DB::statement(
-                    'RELEASE SAVEPOINT sp_update_product'
-                );
-
-            } catch (\Throwable $e) {
-                // ROLLBACK TO SAVEPOINT
-                DB::statement(
-                    'ROLLBACK TO SAVEPOINT sp_update_product'
-                );
-
-                throw $e;
-            }
-
-            // COMMIT
-            DB::commit();
-
-            // Hapus foto lama setelah commit berhasil
             if ($newPath && $oldPath) {
                 Storage::disk('public')->delete($oldPath);
             }
@@ -364,21 +264,17 @@ class ProductController extends Controller
             return response()->json([
                 'status' => 'success',
                 'message' => 'Produk berhasil diperbarui.',
-                'data' => $product,
+                'data' => $product->fresh(),
             ]);
-
         } catch (\Throwable $e) {
-            // ROLLBACK TRANSACTION
-            if (DB::transactionLevel() > 0) {
-                DB::rollBack();
-            }
-
-            // Hapus foto baru jika transaksi gagal
             if ($newPath) {
                 Storage::disk('public')->delete($newPath);
             }
 
-            throw $e;
+            return response()->json([
+                'status' => 'error',
+                'message' => $e->getMessage(),
+            ], 500);
         }
     }
 }
