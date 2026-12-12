@@ -223,11 +223,14 @@ class SellerConsignmentController extends Controller
                 return null;
             });
         } catch (\Throwable $e) {
-            if ($newPath) {
-                Storage::disk('public')->delete($newPath);
-            }
-            throw $e;
-        }
+    if ($newPath) {
+        Storage::disk('public')->delete($newPath);
+    }
+    return response()->json([
+        'status'  => 'error',
+        'message' => $e->getMessage(),
+    ], 500);
+}
 
         if ($err) {
             if ($newPath) {
