@@ -14,16 +14,22 @@ var MD={members:[],eras:[],categories:[]},mdLoading=false;
 function loadMaster(cb){
  if(mdLoading)return;
  mdLoading=true;
- fetch("/api/seller/master-data",{headers:{"Accept":"application/json"}})
+ fetch("/api/seller/master-data",{headers:{"Accept":"application/json"},credentials:"same-origin"})
  .then(function(r){if(!r.ok)throw new Error("HTTP "+r.status);return r.json()})
  .then(function(j){
   mdLoading=false;
-  if(j&&(j.members||j.eras)){MD=j}
+  var src=(j&&j.data&&!j.members)?j.data:j;
+  if(src){
+   MD.members=Array.isArray(src.members)?src.members:[];
+   MD.eras=Array.isArray(src.eras)?src.eras:[];
+   MD.categories=Array.isArray(src.categories)?src.categories:[];
+  }
   if(cb)cb();
   else if(cur==="ajukan")populateMasterSelects();
  })
- .catch(function(){
+ .catch(function(err){
   mdLoading=false;
+  console.warn("master-data error:",err);
   if(cb)cb();
  });
 }
