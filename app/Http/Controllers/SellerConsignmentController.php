@@ -86,7 +86,7 @@ class SellerConsignmentController extends Controller
                 ->store('uploads/consignments', 'public');
         }
 
-        DB::beginTransaction();
+        $productId = null;
 
         try {
             do {
@@ -123,8 +123,6 @@ class SellerConsignmentController extends Controller
                     'agreed_price' => $agreed,
                 ], 'consignment_id');
 
-            DB::commit();
-
             return response()->json([
                 'status'  => 'success',
                 'message' => 'Pengajuan titipan terkirim, menunggu persetujuan admin.',
@@ -140,13 +138,21 @@ class SellerConsignmentController extends Controller
                 ],
             ], 201);
         } catch (\Throwable $e) {
-            DB::rollBack();
+            if ($productId) {
+                try {
+                    DB::table('products')->where('product_id', $productId)->delete();
+                } catch (\Throwable $cleanupErr) {
+                }
+            }
 
             if ($imagePath) {
                 Storage::disk('public')->delete($imagePath);
             }
 
-            throw $e;
+            return response()->json([
+                'status'  => 'error',
+                'message' => $e->getMessage(),
+            ], 422);
         }
     }
 
@@ -188,7 +194,6 @@ class SellerConsignmentController extends Controller
                 return response()->json(['status' => 'error', 'message' => 'Titipan dengan status ini tidak bisa diedit.'], 422);
             }
 
-            // Hanya blokir edit jika pesanan sudah dibayar/dikirim (paid / shipped)
             $inPaidOrder = DB::table('order_items as oi')
                 ->join('orders as o', 'o.order_id', '=', 'oi.order_id')
                 ->where('oi.consignment_id', $c->consignment_id)
@@ -220,7 +225,6 @@ class SellerConsignmentController extends Controller
 
             DB::table('products')->where('product_id', $c->product_id)->update($prod);
 
-            // Jika status sebelumnya rejected, ajukan ulang ke admin (status -> pending)
             $isRejected = (string) $c->status === 'rejected';
             $consignmentUpdate = ['agreed_price' => $agreed];
             if ($isRejected) {
