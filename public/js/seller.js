@@ -10,23 +10,46 @@ function lsSet(k,v){try{_st(k).setItem(k,v)}catch(e){MEM[k]=v}}
 function lsDel(k){try{_st(k).removeItem(k)}catch(e){delete MEM[k]}}
 
 /* ===== DATA MASTER ===== */
-var MD={members:[],eras:[],categories:[]};
-function loadMaster(){
- fetch("/api/seller/master-data",{headers:{"Accept":"application/json"}}).then(function(r){return r.json()}).then(function(j){MD=j}).catch(function(){});
+var MD={members:[],eras:[],categories:[]},mdLoading=false;
+function loadMaster(cb){
+ if(mdLoading)return;
+ mdLoading=true;
+ fetch("/api/seller/master-data",{headers:{"Accept":"application/json"}})
+ .then(function(r){if(!r.ok)throw new Error("HTTP "+r.status);return r.json()})
+ .then(function(j){
+  mdLoading=false;
+  if(j&&(j.members||j.eras)){MD=j}
+  if(cb)cb();
+  else if(cur==="ajukan")populateMasterSelects();
+ })
+ .catch(function(){
+  mdLoading=false;
+  if(cb)cb();
+ });
+}
+function populateMasterSelects(){
+ var mEl=$("apM"),eEl=$("apEra");
+ if(mEl){
+  var curM=mEl.value;
+  var opts=MD.members.filter(function(m){return m.status!=="left"}).map(function(m){return '<option value="'+m.member_id+'">'+esc(m.stage_name)+'</option>'}).join("");
+  mEl.innerHTML=opts||'<option value="">Memuat member...</option>';
+  if(curM)mEl.value=curM;
+ }
+ if(eEl){
+  var curE=eEl.value;
+  var eOpts=MD.eras.map(function(e2){return '<option value="'+e2.era_id+'">'+esc(e2.era_name)+'</option>'}).join("");
+  eEl.innerHTML=eOpts||'<option value="">Memuat era...</option>';
+  if(curE)eEl.value=curE;
+ }
+ restoreDraft();
 }
 var ORGS=["KR","JP","CN","WEST","ID"];
 var CL={sealed:"Sealed",mint:"Mint",near_mint:"Near Mint",very_good:"Very Good",good:"Good"};
 var BANKS=["BCA","Mandiri","BNI","BRI","SeaBank","Jago","DANA","OVO","GoPay"];
 var FEE=5000;
 
-/* FITUR FLAG: titipan sementara CUMA official.
-   Popup jenis selalu tampil Official + Unofficial (merch), tapi opsi unofficial
-   tampil disabled + badge "segera" selama flag ini false.
-   Kalau nanti mau buka unofficial (merch): ganti false -> true.
-   Opsi merch otomatis jadi bisa dipilih — tanpa edit lain. */
 var UNOFFICIAL_OPEN=false;
 
-/* status titipan: pending -> approved -> in_transit -> stored -> sold -> settled */
 var ST={
  pending:{t:"Menunggu ACC admin",cls:"",w:10},
  approved:{t:"Disetujui - menunggu tayang",cls:"pink",w:25},
@@ -60,10 +83,6 @@ var I={
  cam:'<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" style="margin:0 auto 6px"><path d="M4.5 7.5h3l1.7-2.5h5.6l1.7 2.5h3A1.5 1.5 0 0 1 21 9v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18V9a1.5 1.5 0 0 1 1.5-1.5z"/><circle cx="12" cy="13" r="3.5"/></svg>'
 };
 
-/* ===== AKUN: SAMA PERSIS DENGAN HALAMAN BUYER =====
-   - users  : localStorage "pc_users"  (dibuat & dipakai halaman buyer)
-   - sesi   : localStorage "pc_session" (shared — login di buyer tetap kepake di sini)
-   - seller : peran tambahan di akun yang sama, data titipan di "pc_seller_<username>" */
 function loadUsers(){
  var u=null;try{u=JSON.parse(lsGet("pc_users")||"null")}catch(e){u=null}
  if(!u||!u.length){
@@ -80,15 +99,9 @@ function findUser(un){
 function sesLoad(){try{SES=JSON.parse(lsGet("pc_session")||"null")}catch(e){SES=null}}
 function sesSet(v){v?lsSet("pc_session",JSON.stringify(v)):lsDel("pc_session")}
 
-/* ===== GATE: tanpa login terpisah =====
-   Masuk ke /seller cuma lewat tombol di halaman buyer, dan cuma kalau sesi buyer ada
-   + pengajuan seller sudah di-ACC admin ("pc_sellerapp_<username>" status = approved).
-   Selain itu langsung dilempar balik ke halaman buyer. (Production: cek di server/middleware.) */
 function sellerApproved(){
  if(!SES)return false;
- /* seller sah menurut server: role_id 2 (server juga cek di route /seller) */
  if(Number(SES.role_id)===2)return true;
- /* akun demo selalu seller (samain sama app.js) */
  if(String(SES.username).toLowerCase()==="rin_enha"){lsSet("pc_sellerapp_"+SES.username,JSON.stringify({status:"approved",shopee:"https://shopee.co.id/rin_demo_shop",ig:"@rin_enha",tt:"",note:"Akun demo",at:Date.now(),decidedAt:Date.now()}));return true}
  try{var x=JSON.parse(lsGet("pc_sellerapp_"+SES.username)||"null");return !!x&&x.status==="approved"}catch(e){return false}
 }
@@ -124,24 +137,6 @@ function slLoad(cb){
 }
 function slSave(){if(SES&&SL)lsSet(dataKey(SES.username),JSON.stringify(SL))}
 
-/* mock: 1 pending, 1 approved (belum kirim), 1 in_transit, 1 stored, 1 sold, 1 settled — semua official */
-function seed(u){
- function it(id,name,member,era,ver,cond,org,type,price,status,o){
-  o=o||{};
-  return {id:id,code:"KSN-"+rnd5(),name:name,member:member,era:era,ver:ver,cond:cond,org:org,type:type,price:price,status:status,photo:true,
-   created:o.c||"",approvedAt:o.a||"",resi:o.r||"",shippedAt:o.s||"",storedAt:o.st||"",soldAt:o.so||"",settledAt:o.se||""};
- }
- return {username:u,bank:"",bank_no:"",seq:6,items:[
-  it(5,"PC Jungwon Dark Blood Fansign","Jungwon","Dark Blood","Fansign","very_good","KR","official",210000,"approved",{c:dAgo(3),a:dAgo(2)}),
-  it(6,"PC Heeseung Weverse POB","Heeseung","Romance: Untold","Weverse POB","mint","KR","official",85000,"pending",{c:dAgo(1)}),
-  it(4,"PC Ni-ki Orange Blood JP","Ni-ki","Orange Blood","JP Ver.","mint","JP","official",65000,"in_transit",{c:dAgo(4),a:dAgo(3),r:"JX0031192445",s:dAgo(1)}),
-  it(3,"PC Sunoo Weverse Gift","Sunoo","MEMORABILIA","Weverse Gift","mint","KR","official",70000,"stored",{c:dAgo(8),a:dAgo(7),r:"JX002987110",s:dAgo(5),st:dAgo(4)}),
-  it(2,"PC Sunghoon Sweet Venom Weverse POB","Sunghoon","Sweet Venom","Weverse POB","mint","KR","official",75000,"sold",{c:dAgo(12),a:dAgo(11),r:"JX002714508",s:dAgo(9),st:dAgo(8),so:dAgo(2)}),
-  it(1,"PC Jake Makestar POB","Jake","Border: Carnival","Makestar POB","mint","KR","official",78000,"settled",{c:dAgo(20),a:dAgo(19),r:"JX002311952",s:dAgo(17),st:dAgo(16),so:dAgo(9),se:dAgo(7)})
- ]};
-}
-
-/* ===== HELPERS ===== */
 function cFind(id){var r=null;SL.items.forEach(function(i){if(i.id===id)r=i});return r}
 function byStatus(s){return SL.items.filter(function(i){return i.status===s})}
 function sumOf(a){return a.reduce(function(x,i){return x+i.price},0)}
@@ -150,6 +145,43 @@ function toast(m){var t=$("toast");t.textContent=m;t.classList.add("show");clear
 function openSheet(html){$("sheetBox").innerHTML='<div class="grab"></div>'+html;$("sheet").classList.add("on")}
 function closeSheet(){$("sheet").classList.remove("on")}
 function animateBars(){var b=document.querySelectorAll(".bar i[data-w]");b.forEach(function(el){el.style.width="0%";requestAnimationFrame(function(){requestAnimationFrame(function(){el.style.width=el.getAttribute("data-w")+"%"})})})}
+
+/* ===== AUTO-SAVE DRAF FORM TITIPAN (ANTI HILANG SAAT MOBILE RELOAD) ===== */
+var DRAFT_KEY="pc_seller_draft_v1";
+function saveDraft(){
+ if(cur!=="ajukan")return;
+ try{
+  var d={
+   name:$("apName")?$("apName").value:"",
+   m:$("apM")?$("apM").value:"",
+   era:$("apEra")?$("apEra").value:"",
+   ver:$("apVer")?$("apVer").value:"",
+   cond:$("apCond")?$("apCond").value:"sealed",
+   org:$("apOrg")?$("apOrg").value:"KR",
+   price:$("apPrice")?$("apPrice").value:""
+  };
+  sessionStorage.setItem(DRAFT_KEY,JSON.stringify(d));
+ }catch(e){}
+}
+function restoreDraft(){
+ if(cur!=="ajukan")return;
+ try{
+  var raw=sessionStorage.getItem(DRAFT_KEY);
+  if(!raw)return;
+  var d=JSON.parse(raw);
+  if(d.name&&$("apName")&&!$("apName").value)$("apName").value=d.name;
+  if(d.m&&$("apM"))$("apM").value=d.m;
+  if(d.era&&$("apEra"))$("apEra").value=d.era;
+  if(d.ver&&$("apVer")&&!$("apVer").value)$("apVer").value=d.ver;
+  if(d.cond&&$("apCond"))$("apCond").value=d.cond;
+  if(d.org&&$("apOrg"))$("apOrg").value=d.org;
+  if(d.price&&$("apPrice")&&!$("apPrice").value){
+   $("apPrice").value=d.price;
+   var el=$("apCat");if(el)el.innerHTML=catText(parseInt(d.price,10)||0);
+  }
+ }catch(e){}
+}
+function clearDraft(){try{sessionStorage.removeItem(DRAFT_KEY)}catch(e){}}
 
 /* ===== ROUTER + SCROLL PRESERVATION ===== */
 var app,hdr,tabbar,cur="login",TF="all",apType="official",apPhoto=false,apFile=null,_sy=0;
@@ -160,9 +192,12 @@ function render(){
  if(cur==="login")cur="dash";
  header();
  app.innerHTML='<main class="page-in" style="max-width:1104px;margin:0 auto;padding:22px clamp(18px,4.5vw,48px) 50px">'+V[cur]()+"</main>";
+ if(cur==="ajukan"){
+  if(!MD.members.length||!MD.eras.length)loadMaster();
+  restoreDraft();
+ }
  animateBars();
 }
-/* "Add barang (+)": dari tab, tombol dashboard, atau empty state -> popup jenis dulu (Official / Unofficial coming soon) */
 function go(v){
  if(v==="ajukan"&&cur!=="ajukan"){openJenis(true);return}
  cur=v;render();window.scrollTo(0,0)}
@@ -232,7 +267,6 @@ function catText(p){
  return "Di katalog tampil: <b>"+rp(p+FEE)+"</b> (harga kamu "+rp(p)+" + fee Rp5.000 pembeli). Kamu tetap terima <b>"+rp(p)+"</b> penuh.";
 }
 
-/* label jenis di field form */
 function jenisLabel(){
  return apType==="official"
   ?'<span class="chip ink">Official</span>'
@@ -241,14 +275,20 @@ function jenisLabel(){
 
 V.ajukan=function(){
  if(!SES||!SL)return V.login();
- var mSel=MD.members.filter(function(m){return m.status!=="left"}).map(function(m){return '<option value="'+m.member_id+'">'+esc(m.stage_name)+'</option>'}).join("");
- var eSel=MD.eras.map(function(e2){return '<option value="'+e2.era_id+'">'+esc(e2.era_name)+'</option>'}).join("");
+ var mList=MD.members.filter(function(m){return m.status!=="left"});
+ var mSel=mList.length
+  ?mList.map(function(m){return '<option value="'+m.member_id+'">'+esc(m.stage_name)+'</option>'}).join("")
+  :'<option value="">Memuat member...</option>';
+ var eSel=MD.eras.length
+  ?MD.eras.map(function(e2){return '<option value="'+e2.era_id+'">'+esc(e2.era_name)+'</option>'}).join("")
+  :'<option value="">Memuat era...</option>';
  var oSel=ORGS.map(function(o){return "<option>"+o+"</option>"}).join("");
  var cSel=Object.keys(CL).map(function(k){return '<option value="'+k+'">'+CL[k]+"</option>"}).join("");
  return '<button type="button" class="back" data-go="dash" aria-label="Kembali">'+I.back+'</button>'+
  '<div class="pagehead"><h1>Ajukan titipan</h1><span class="c">sekali di-ACC, tinggal kirim ke gudang</span></div>'+
  '<div class="panel pad" style="max-width:560px;margin:0 auto">'+
- '<div class="drop'+(apPhoto?" has":"")+'" id="apDrop" data-photo="1">'+I.cam+'<div class="st" style="margin-top:2px">Foto kartu *</div><div class="ss">Ketuk untuk memilih foto (jpg/png/webp, maks. 5 MB)</div></div>'+
+ '<label class="drop'+(apPhoto?" has":"")+'" id="apDrop" for="apFileInput">'+I.cam+'<div class="st" style="margin-top:2px">Foto kartu *</div><div class="ss" id="apDropTxt">'+(apFile?esc(apFile.name):'Ketuk untuk memilih foto (jpg/png/webp, otomatis dikompres)')+'</div></label>'+
+ '<input type="file" id="apFileInput" accept="image/jpeg,image/png,image/webp" style="position:fixed;left:-9999px;width:1px;height:1px;opacity:0">'+
  '<div class="field"><label class="l">Nama produk *</label><input class="f" id="apName" placeholder="mis. PC Heeseung Weverse POB" autocomplete="off"></div>'+
  '<div class="field"><label class="l">Jenis barang *</label><div class="f" id="apJenis" data-jenis="1" style="display:flex;align-items:center;gap:8px;cursor:pointer"><span id="apJenisVal" style="display:inline-flex;align-items:center">'+jenisLabel()+'</span><span class="ss" style="margin-left:auto">ubah</span></div></div>'+
  '<div class="g2"><div class="field"><label class="l">Member</label><select class="f" id="apM">'+mSel+'</select></div>'+
@@ -262,7 +302,6 @@ V.ajukan=function(){
  '<p class="fine" style="text-align:center;margin:10px 0 0">Persetujuan Admin biasanya memakan waktu 1–2 hari. Setelah itu, kirim kartu ke gudang dengan kode paket yang muncul di halaman Titipan.</p></div>';
 };
 
-/* popup pilih jenis: official bisa, unofficial (merch) tampil tapi belum bisa dipilih */
 function openJenis(start){
  var open=UNOFFICIAL_OPEN;
  var pk=start?"data-startadd":"data-picktype";
@@ -309,8 +348,8 @@ function card(it){
  }else{
   extra="laku "+it.soldAt+" · cair "+it.settledAt+" via transfer";
  }
-if(["pending","rejected","approved","listed"].indexOf(it.status)>=0)btns+= '<button type="button" class="btn ghost sm" data-edit="'+it.id+'">Edit</button>';
-if(it.status==="pending"||it.status==="rejected"||it.status==="approved"||it.status==="listed")btns+='<button type="button" class="btn ghost sm" data-del="'+it.id+'">Hapus</button>';
+ if(["pending","rejected","approved","listed"].indexOf(it.status)>=0)btns+= '<button type="button" class="btn ghost sm" data-edit="'+it.id+'">Edit</button>';
+ if(it.status==="pending"||it.status==="rejected"||it.status==="approved"||it.status==="listed")btns+='<button type="button" class="btn ghost sm" data-del="'+it.id+'">Hapus</button>';
  var amt=(it.status==="sold"||it.status==="settled")?'<div class="amt">+'+rp(it.price)+'</div>':"";
  return '<div class="srow"><div class="ith" style="overflow:hidden;padding:0">'+(it.img?'<a href="/storage/'+encodeURI(it.img)+'" target="_blank" rel="noopener"><img src="/storage/'+encodeURI(it.img)+'" alt="foto" style="width:100%;height:100%;object-fit:cover;display:block"></a>':'foto')+'</div><div class="grow">'+
   '<div class="gname">'+esc(it.member)+" · "+esc(it.era)+'</div>'+
@@ -331,7 +370,6 @@ V.titipan=function(){
   '<button type="button" class="'+(TF==="all"?"on":"")+'" data-tf="all">Semua</button>'+
   '<button type="button" class="'+(TF==="aktif"?"on":"")+'" data-tf="aktif">Aktif</button>'+
   '<button type="button" class="'+(TF==="laku"?"on":"")+'" data-tf="laku">Laku</button></div>'+
-
  cards;
 };
 
@@ -385,10 +423,7 @@ V.profil=function(){
  '<div class="hand" style="text-align:center;margin-top:6px">data identitas & rekening tersimpan di browser ini</div>';
 };
 
-/* ===== FOTO PROFIL (shared buyer + seller) =====
-   Satu akun, satu foto: pakai key localStorage "pc_avatar_<username>" yang sama dengan halaman buyer
-   (data URL JPEG, dipotong persegi & di-resize 256px). Ganti di salah satu halaman, dua-duanya ikut.
-   Production: upload ke server/storage (mis. POST /api/profile/avatar) dan simpan URL-nya di users.avatar_url. */
+/* ===== FOTO PROFIL ===== */
 function avKey(u){return "pc_avatar_"+u}
 function avGet(u){var v=lsGet(avKey(u));return (v&&/^data:image\/(jpeg|png|webp);base64,/.test(v))?v:""}
 function avInitial(){return esc(SES.username.charAt(0).toUpperCase())}
@@ -455,7 +490,45 @@ function openResi(id){
  setTimeout(function(){var el=$("rsInput");if(el)el.focus()},80);
 }
 
-/* ===== AKSI ===== */
+/* ===== AKSI & KOMPRESI FOTO MOBILE ===== */
+function compressCardPhoto(file,cb){
+ var url=URL.createObjectURL(file);
+ var img=new Image();
+ img.onload=function(){
+  URL.revokeObjectURL(url);
+  var maxDim=1280,w=img.naturalWidth,h=img.naturalHeight;
+  if(w<=maxDim&&h<=maxDim&&file.size<=1.5*1024*1024){cb(file);return}
+  var ratio=Math.min(maxDim/w,maxDim/h,1);
+  var cw=Math.round(w*ratio),ch=Math.round(h*ratio);
+  var c=document.createElement("canvas");
+  c.width=cw;c.height=ch;
+  var ctx=c.getContext("2d");
+  ctx.fillStyle="#ffffff";ctx.fillRect(0,0,cw,ch);
+  ctx.drawImage(img,0,0,cw,ch);
+  c.toBlob(function(blob){
+   if(!blob){cb(file);return}
+   var outName=(file.name||"card").replace(/\.[^.]+$/,"")+".jpg";
+   try{cb(new File([blob],outName,{type:"image/jpeg"}))}
+   catch(e){blob.name=outName;cb(blob)}
+  },"image/jpeg",0.82);
+ };
+ img.onerror=function(){URL.revokeObjectURL(url);cb(file)};
+ img.src=url;
+}
+function handleApFile(f){
+ if(!f)return;
+ if(!/^image\//.test(f.type)){toast("Pilih file gambar (JPG/PNG/WebP)");return}
+ toast("Memproses foto...");
+ compressCardPhoto(f,function(finalFile){
+  if(finalFile.size>5*1024*1024){toast("Ukuran foto terlalu besar, maksimal 5 MB");return}
+  apFile=finalFile;apPhoto=true;
+  var d=$("apDrop");
+  if(d){d.classList.add("has");d.classList.remove("err")}
+  var q=$("apDropTxt");
+  if(q)q.textContent=finalFile.name+" ("+Math.max(1,Math.round(finalFile.size/1024))+" KB)";
+  toast("Foto siap diupload");
+ });
+}
 function loginAs(f){
  SES={username:f.username,full_name:f.full_name||"",city:f.city||""};
  sesSet(SES);
@@ -486,11 +559,13 @@ function doLogout(){
  sesSet(null);SES=null;SL=null;TF="all";apPhoto=false;apType="official";
  fetch("/api/logout",{method:"POST",headers:{"Accept":"application/json"}}).catch(function(){}).then(function(){kickToBuyer("Kamu sudah keluar. Sampai jumpa!")});
 }
-function pickPhoto(){var i=document.createElement("input");i.type="file";i.accept="image/jpeg,image/png,image/webp";i.onchange=function(){var f=i.files&&i.files[0];if(!f)return;if(f.size>5*1024*1024){toast("Ukuran foto terlalu besar, maksimal 5 MB");return}apFile=f;apPhoto=true;var d=$("apDrop");if(d){d.classList.add("has");d.classList.remove("err");var q=d.querySelector(".ss");if(q)q.textContent=f.name}toast("Foto dipilih")};i.click()}
-function buildFD(o){var fd=new FormData();Object.keys(o).forEach(function(k){fd.append(k,o[k]==null?"":o[k])});if(apFile)fd.append("photo",apFile);return fd}
+function buildFD(o){var fd=new FormData();Object.keys(o).forEach(function(k){fd.append(k,o[k]==null?"":o[k])});if(apFile)fd.append("photo",apFile,apFile.name||"photo.jpg");return fd}
 function doAjuk(){
  var name=$("apName").value.trim(),ver=$("apVer").value.trim(),price=parseInt($("apPrice").value,10)||0,bad=false;
+ var mId=parseInt($("apM").value,10),eraId=parseInt($("apEra").value,10);
  [["apName",name],["apVer",ver]].forEach(function(p){var el=$(p[0]);if(!p[1]){el.classList.add("err");bad=true}else el.classList.remove("err")});
+ if(!mId){$("apM").classList.add("err");bad=true}else $("apM").classList.remove("err");
+ if(!eraId){$("apEra").classList.add("err");bad=true}else $("apEra").classList.remove("err");
  if(!(price>0)){$("apPrice").classList.add("err");bad=true}else $("apPrice").classList.remove("err");
  if(!apPhoto||!apFile){$("apDrop").classList.add("err");bad=true}else $("apDrop").classList.remove("err");
  if(bad){toast("Masih ada kolom yang belum diisi");return}
@@ -498,13 +573,14 @@ function doAjuk(){
  MD.categories.forEach(function(c){if(c.category_name==="Photocard")cat=c.category_id});
  var btn=$("doAjuk");btn.disabled=true;
  fetch("/api/seller/consignments",{method:"POST",headers:{"Accept":"application/json"},
-  body:buildFD({product_name:name,member_id:parseInt($("apM").value,10),era_id:parseInt($("apEra").value,10),category_id:cat,
+  body:buildFD({product_name:name,member_id:mId,era_id:eraId,category_id:cat,
    type:(UNOFFICIAL_OPEN?apType:"official"),origin_country:$("apOrg").value,condition_grade:$("apCond").value,agreed_price:price,description:ver})
  }).then(function(r){return r.json().then(function(j){return {ok:r.ok,j:j}})}).then(function(x){
   btn.disabled=false;
   if(!x.ok){toast(x.j.message||"Pengajuan gagal, periksa kembali isian");return}
-  apPhoto=false;apType="official";
-  apFile=null;toast("Pengajuan terkirim — menunggu persetujuan admin");
+  apPhoto=false;apType="official";apFile=null;
+  clearDraft();
+  toast("Pengajuan terkirim — menunggu persetujuan admin");
   loadItems(function(){go("titipan")});
  }).catch(function(){btn.disabled=false;toast("Gagal terhubung ke server")});
 }
@@ -627,11 +703,6 @@ document.addEventListener("click",function(e){
    if(t.hasAttribute("data-avatar")){openAvatarSheet();return}
    if(t.hasAttribute("data-avpick")){var af=$("avFile");if(af)af.click();return}
    if(t.hasAttribute("data-avdel")){avDelete();return}
-   if(t.hasAttribute("data-photo")){pickPhoto();return}
-   if(false){
-    apPhoto=!apPhoto;var d=$("apDrop");
-    if(d){d.classList.toggle("has",apPhoto);d.classList.remove("err")}
-    toast(apPhoto?"Foto terpasang (placeholder)":"Foto dilepas");return}
    if(t.hasAttribute("data-jenis")){openJenis();return}
    if((a=t.getAttribute("data-picktype"))){pickJenis(a);return}
    if((a=t.getAttribute("data-startadd"))){apType=a;closeSheet();cur="ajukan";render();window.scrollTo(0,0);return}
@@ -653,15 +724,18 @@ document.addEventListener("click",function(e){
   t=t.parentNode;
  }
 });
- $("sheet").addEventListener("click",function(e){if(e.target===this)closeSheet()});
+$("sheet").addEventListener("click",function(e){if(e.target===this)closeSheet()});
 document.addEventListener("change",function(e){
  if(e.target&&e.target.id==="avFile"){var f=e.target.files&&e.target.files[0];e.target.value="";avProcess(f,avSave)}
+ if(e.target&&e.target.id==="apFileInput"){var f2=e.target.files&&e.target.files[0];handleApFile(f2)}
+ if(cur==="ajukan")saveDraft();
 });
 document.addEventListener("input",function(e){
  if(e.target&&e.target.id==="apPrice"){
   var p=parseInt(e.target.value,10)||0,el=$("apCat");
   if(el)el.innerHTML=catText(p);
  }
+ if(cur==="ajukan")saveDraft();
 });
 
 /* ===== BOOT ===== */
@@ -669,5 +743,9 @@ app=$("app");hdr=$("hdr");tabbar=$("tabbar");
 hdr.style.cssText="position:sticky;top:0;z-index:40";
 loadUsers();
 sesLoad();
-if(gate()){slLoad(function(){softRender()});cur="dash";loadMaster()}
+if(gate()){
+ loadMaster();
+ slLoad(function(){softRender()});
+ cur="dash";
+}
 render();
